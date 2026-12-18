@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { X } from 'lucide-react';
+import { X } from '@/src/components/ui/icons';
 import { cn } from '@/src/lib/utils';
 
 export function GlassDialog({

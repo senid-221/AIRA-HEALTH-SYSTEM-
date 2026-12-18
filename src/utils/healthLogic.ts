@@ -3,8 +3,6 @@ export interface VitalInputs {
   dailySteps: number;
   sleepHours: number;
   hydrationMl: number;
-  eveningMedTaken: boolean;
-  focusProgress: number;
 }
 
 export interface AuthValidationResult {
@@ -37,6 +35,10 @@ export function normalizePhone(raw: string): string {
     return '+250' + digits;
   }
   return digits;
+}
+
+export function isValidRwandanPhone(raw: string): boolean {
+  return /^\+2507[2389]\d{7}$/.test(normalizePhone(raw));
 }
 
 export function validateCredentials(params: {
@@ -107,13 +109,11 @@ export function computeWellnessScore(vitals: VitalInputs): number {
       : Math.abs(vitals.sleepHours - 7.75);
   const sleepScore = Math.max(0, 25 - sleepDiff * 6);
 
-  // Hydration & daily routine score (target 2000 ml + med + focus)
-  const hydrationScore = Math.min(1, Math.max(0, vitals.hydrationMl) / 2000) * 12;
-  const medScore = vitals.eveningMedTaken ? 7 : 2;
-  const focusScore = (Math.min(100, Math.max(0, vitals.focusProgress)) / 100) * 6;
+  // Hydration score (target 2,000 ml)
+  const hydrationScore = Math.min(1, Math.max(0, vitals.hydrationMl) / 2000) * 25;
 
   return Math.round(
-    Math.min(100, Math.max(10, hrScore + stepsScore + sleepScore + hydrationScore + medScore + focusScore)),
+    Math.min(100, Math.max(10, hrScore + stepsScore + sleepScore + hydrationScore)),
   );
 }
 
@@ -134,14 +134,22 @@ export function computeBmi(weightKg: number, heightCm: number): {
   return { bmi, category };
 }
 
-export function parseWeeklySteps(raw: string): number[] {
-  try {
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length === 7) {
-      return parsed.map((n) => Math.max(0, Number(n) || 0));
-    }
-  } catch {
-    // Fallback below
+const SPECIALTY_RULES: Array<{ specialty: string; keywords: RegExp }> = [
+  { specialty: 'Cardiology', keywords: /chest pain|palpitat|heart|blood pressure|hypertens|shortness of breath|faint/i },
+  { specialty: 'Paediatrics', keywords: /child|infant|baby|toddler|kid|paediatric|pediatric|newborn/i },
+  { specialty: 'Obstetrics & Gynaecology', keywords: /pregnan|menstrual|period|vaginal|uterus|gynaec|gynec|birth control/i },
+  { specialty: 'Orthopaedics', keywords: /fracture|bone|joint|knee|shoulder|back pain|sprain|muscle tear|swelling after injury/i },
+  { specialty: 'Internal Medicine', keywords: /diabet|thyroid|chronic|kidney|liver|anaemia|anemia|recurrent fever|long-term/i },
+];
+
+/**
+ * Maps free-text symptoms (plus optional AI severity) to the most relevant
+ * specialty so the patient is guided toward the right doctor.
+ */
+export function recommendSpecialty(symptomsText: string, severity?: string): string {
+  for (const rule of SPECIALTY_RULES) {
+    if (rule.keywords.test(symptomsText)) return rule.specialty;
   }
-  return [5400, 6800, 7200, 8100, 9200, 7900, 8400];
+  if (severity === 'urgent') return 'Internal Medicine';
+  return 'General Medicine';
 }

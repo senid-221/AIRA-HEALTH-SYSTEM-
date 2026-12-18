@@ -1,15 +1,17 @@
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import crypto from 'node:crypto';
 import { db } from './index.ts';
 import {
+  appointments,
   consultMessages,
-  healthActivities,
+  doctors,
   healthSnapshots,
   medicalReports,
+  phoneVerifications,
   symptomChecks,
   users,
 } from './schema.ts';
-import { computeWellnessScore, parseWeeklySteps } from '../utils/healthLogic.ts';
+import { computeWellnessScore } from '../utils/healthLogic.ts';
 
 async function ensureDefaultHealthState(userId: number) {
   const existingSnapshot = await db
@@ -21,69 +23,36 @@ async function ensureDefaultHealthState(userId: number) {
   if (existingSnapshot.length === 0) {
     await db.insert(healthSnapshots).values({ userId }).onConflictDoNothing();
   }
-
-  const existingActivities = await db
-    .select()
-    .from(healthActivities)
-    .where(eq(healthActivities.userId, userId))
-    .limit(1);
-
-  if (existingActivities.length === 0) {
-    await db.insert(healthActivities).values([
-      {
-        userId,
-        category: 'check-in',
-        title: 'Morning check-in',
-        subtitle: 'Balanced vitals & resting heart rate',
-        metricLabel: '72 bpm',
-      },
-      {
-        userId,
-        category: 'hydration',
-        title: 'Hydration goal',
-        subtitle: '1,650 ml logged today',
-        metricLabel: '83%',
-      },
-    ]);
-  }
 }
 
+/* ------------------------------------------------------------------ users */
+
 export async function getUserByUid(uid: string) {
-  try {
-    const rows = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
-    return rows[0] ?? null;
-  } catch (error) {
-    console.error('Database query failed in getUserByUid:', error);
-    throw new Error('Database query failed. Please try again later.', { cause: error });
-  }
+  const rows = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
+  return rows[0] ?? null;
 }
 
 export async function getUserByIdCard(idCardNumber: string) {
-  try {
-    const rows = await db
-      .select()
-      .from(users)
-      .where(eq(users.idCardNumber, idCardNumber))
-      .limit(1);
-    return rows[0] ?? null;
-  } catch (error) {
-    console.error('Database query failed in getUserByIdCard:', error);
-    throw new Error('Database query failed. Please try again later.', { cause: error });
-  }
+  const rows = await db
+    .select()
+    .from(users)
+    .where(eq(users.idCardNumber, idCardNumber))
+    .limit(1);
+  return rows[0] ?? null;
 }
 
 export async function getUserByPhone(phoneNumber: string) {
-  try {
-    const rows = await db
-      .select()
-      .from(users)
-      .where(eq(users.phoneNumber, phoneNumber))
-      .limit(1);
-    return rows[0] ?? null;
-  } catch (error) {
-    console.error('Database query failed in getUserByPhone:', error);
-    throw new Error('Database query failed. Please try again later.', { cause: error });
-  }
+  const rows = await db
+    .select()
+    .from(users)
+    .where(eq(users.phoneNumber, phoneNumber))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+export async function getUserByGoogleId(googleId: string) {
+  const rows = await db.select().from(users).where(eq(users.googleId, googleId)).limit(1);
+  return rows[0] ?? null;
 }
 
 export async function createCredentialUser(params: {
@@ -91,122 +60,176 @@ export async function createCredentialUser(params: {
   phoneNumber: string;
   passcodeHash: string;
   fullName: string;
-  selectedAssistant: string;
-  avatarUrl?: string;
 }) {
-  try {
-    const uid = `cred_${crypto.randomUUID()}`;
-    const inserted = await db
-      .insert(users)
-      .values({
-        uid,
-        idCardNumber: params.idCardNumber,
-        phoneNumber: params.phoneNumber,
-        passcodeHash: params.passcodeHash,
-        fullName: params.fullName,
-        selectedAssistant: params.selectedAssistant,
-        avatarUrl: params.avatarUrl ?? '',
-      })
-      .returning();
+  const uid = `cred_${crypto.randomUUID()}`;
+  const inserted = await db
+    .insert(users)
+    .values({
+      uid,
+      idCardNumber: params.idCardNumber,
+      phoneNumber: params.phoneNumber,
+      passcodeHash: params.passcodeHash,
+      fullName: params.fullName,
+    })
+    .returning();
 
-    const user = inserted[0];
-    await ensureDefaultHealthState(user.id);
-    return user;
-  } catch (error) {
-    console.error('Database insert failed in createCredentialUser:', error);
-    throw new Error('Account creation failed. Please check your details.', { cause: error });
-  }
+  const user = inserted[0];
+  await ensureDefaultHealthState(user.id);
+  return user;
 }
 
-export async function upsertFirebaseUser(params: {
-  uid: string;
+export async function upsertGoogleUser(params: {
+  googleId: string;
   email: string;
   fullName: string;
   avatarUrl?: string;
 }) {
-  try {
-    const updateSet: { email: string; fullName?: string; avatarUrl?: string } = {
+  const inserted = await db
+    .insert(users)
+    .values({
+      uid: `google_${params.googleId}`,
+      googleId: params.googleId,
       email: params.email,
-    };
-    if (params.fullName) {
-      updateSet.fullName = params.fullName;
-    }
-    if (params.avatarUrl) {
-      updateSet.avatarUrl = params.avatarUrl;
-    }
-
-    const inserted = await db
-      .insert(users)
-      .values({
-        uid: params.uid,
+      fullName: params.fullName,
+      avatarUrl: params.avatarUrl ?? '',
+    })
+    .onConflictDoUpdate({
+      target: users.googleId,
+      set: {
         email: params.email,
         fullName: params.fullName,
-        avatarUrl: params.avatarUrl ?? '',
-      })
-      .onConflictDoUpdate({
-        target: users.uid,
-        set: updateSet,
-      })
-      .returning();
+        ...(params.avatarUrl ? { avatarUrl: params.avatarUrl } : {}),
+      },
+    })
+    .returning();
 
-    const user = inserted[0];
-    await ensureDefaultHealthState(user.id);
-    return user;
-  } catch (error) {
-    console.error('Database upsert failed in upsertFirebaseUser:', error);
-    throw new Error('Database query failed. Please try again later.', { cause: error });
-  }
+  const user = inserted[0];
+  await ensureDefaultHealthState(user.id);
+  return user;
 }
 
+export async function updateUserProfile(
+  userId: number,
+  patch: Partial<{ fullName: string; avatarUrl: string }>,
+) {
+  const [updated] = await db.update(users).set(patch).where(eq(users.id, userId)).returning();
+  return updated;
+}
+
+/* ------------------------------------------------- phone OTP verification */
+
+export async function upsertPhoneVerification(params: {
+  phoneNumber: string;
+  codeHash: string;
+  expiresAt: Date;
+}) {
+  const [row] = await db
+    .insert(phoneVerifications)
+    .values({
+      phoneNumber: params.phoneNumber,
+      codeHash: params.codeHash,
+      expiresAt: params.expiresAt,
+      attempts: 0,
+      consumedAt: null,
+    })
+    .onConflictDoUpdate({
+      target: phoneVerifications.phoneNumber,
+      set: {
+        codeHash: params.codeHash,
+        expiresAt: params.expiresAt,
+        attempts: 0,
+        consumedAt: null,
+        updatedAt: new Date(),
+      },
+    })
+    .returning();
+  return row;
+}
+
+export async function getActivePhoneVerification(phoneNumber: string) {
+  const rows = await db
+    .select()
+    .from(phoneVerifications)
+    .where(and(eq(phoneVerifications.phoneNumber, phoneNumber), isNull(phoneVerifications.consumedAt)))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+export async function consumePhoneVerification(id: number) {
+  const [row] = await db
+    .update(phoneVerifications)
+    .set({ consumedAt: new Date() })
+    .where(eq(phoneVerifications.id, id))
+    .returning();
+  return row;
+}
+
+export async function recordVerificationAttempt(id: number, attempts: number) {
+  const [row] = await db
+    .update(phoneVerifications)
+    .set({ attempts, updatedAt: new Date() })
+    .where(eq(phoneVerifications.id, id))
+    .returning();
+  return row;
+}
+
+/* -------------------------------------------------------------- dashboard */
+
 export async function getDashboardData(userId: number) {
-  try {
-    await ensureDefaultHealthState(userId);
+  await ensureDefaultHealthState(userId);
 
-    const [snapshotRow] = await db
-      .select()
-      .from(healthSnapshots)
-      .where(eq(healthSnapshots.userId, userId))
-      .limit(1);
+  const [snapshotRow] = await db
+    .select()
+    .from(healthSnapshots)
+    .where(eq(healthSnapshots.userId, userId))
+    .limit(1);
 
-    const activities = await db
-      .select()
-      .from(healthActivities)
-      .where(eq(healthActivities.userId, userId))
-      .orderBy(desc(healthActivities.createdAt))
-      .limit(8);
+  const symptoms = await db
+    .select()
+    .from(symptomChecks)
+    .where(eq(symptomChecks.userId, userId))
+    .orderBy(desc(symptomChecks.createdAt))
+    .limit(5);
 
-    const symptoms = await db
-      .select()
-      .from(symptomChecks)
-      .where(eq(symptomChecks.userId, userId))
-      .orderBy(desc(symptomChecks.createdAt))
-      .limit(5);
+  const reports = await db
+    .select()
+    .from(medicalReports)
+    .where(eq(medicalReports.userId, userId))
+    .orderBy(desc(medicalReports.createdAt))
+    .limit(5);
 
-    const reports = await db
-      .select()
-      .from(medicalReports)
-      .where(eq(medicalReports.userId, userId))
-      .orderBy(desc(medicalReports.createdAt))
-      .limit(5);
+  const consults = await db
+    .select()
+    .from(consultMessages)
+    .where(eq(consultMessages.userId, userId))
+    .orderBy(consultMessages.createdAt)
+    .limit(30);
 
-    const consults = await db
-      .select()
-      .from(consultMessages)
-      .where(eq(consultMessages.userId, userId))
-      .orderBy(consultMessages.createdAt)
-      .limit(30);
+  const appointments_ = await db
+    .select({
+      id: appointments.id,
+      doctorId: appointments.doctorId,
+      scheduledFor: appointments.scheduledFor,
+      reason: appointments.reason,
+      status: appointments.status,
+      createdAt: appointments.createdAt,
+      doctorName: doctors.fullName,
+      doctorSpecialty: doctors.specialty,
+      doctorFacility: doctors.facility,
+    })
+    .from(appointments)
+    .innerJoin(doctors, eq(appointments.doctorId, doctors.id))
+    .where(eq(appointments.userId, userId))
+    .orderBy(desc(appointments.scheduledFor))
+    .limit(10);
 
-    return {
-      snapshot: snapshotRow,
-      activities,
-      symptomChecks: symptoms,
-      medicalReports: reports,
-      consultMessages: consults,
-    };
-  } catch (error) {
-    console.error('Database query failed in getDashboardData:', error);
-    throw new Error('Unable to load health dashboard.', { cause: error });
-  }
+  return {
+    snapshot: snapshotRow,
+    symptomChecks: symptoms,
+    medicalReports: reports,
+    consultMessages: consults,
+    appointments: appointments_,
+  };
 }
 
 export async function updateHealthSnapshot(
@@ -215,120 +238,52 @@ export async function updateHealthSnapshot(
     heartRateBpm: number;
     dailySteps: number;
     sleepHours: string;
-    focusProgress: number;
-    streakDays: number;
-    eveningMedTaken: boolean;
     hydrationMl: number;
   }>,
-  activityEntry?: {
-    category: string;
-    title: string;
-    subtitle: string;
-    metricLabel: string;
-  },
 ) {
-  try {
-    await ensureDefaultHealthState(userId);
-    const [current] = await db
-      .select()
-      .from(healthSnapshots)
-      .where(eq(healthSnapshots.userId, userId))
-      .limit(1);
+  await ensureDefaultHealthState(userId);
+  const [current] = await db
+    .select()
+    .from(healthSnapshots)
+    .where(eq(healthSnapshots.userId, userId))
+    .limit(1);
 
-    const nextHeartRate = patch.heartRateBpm ?? current.heartRateBpm;
-    const nextSteps = patch.dailySteps ?? current.dailySteps;
-    const nextSleep = patch.sleepHours ?? current.sleepHours;
-    const nextHydration = patch.hydrationMl ?? current.hydrationMl;
-    const nextMed = patch.eveningMedTaken ?? current.eveningMedTaken;
-    const nextFocus = patch.focusProgress ?? current.focusProgress;
-    const nextStreak = patch.streakDays ?? current.streakDays;
+  const nextHeartRate = patch.heartRateBpm ?? current.heartRateBpm;
+  const nextSteps = patch.dailySteps ?? current.dailySteps;
+  const nextSleep = patch.sleepHours ?? current.sleepHours;
+  const nextHydration = patch.hydrationMl ?? current.hydrationMl;
 
-    const weeklyArr = parseWeeklySteps(current.weeklySteps);
-    weeklyArr[6] = nextSteps;
+  const wellnessScore = computeWellnessScore({
+    heartRateBpm: nextHeartRate,
+    dailySteps: nextSteps,
+    sleepHours: parseFloat(nextSleep) || 7.5,
+    hydrationMl: nextHydration,
+  });
 
-    const wellnessScore = computeWellnessScore({
+  const [updated] = await db
+    .update(healthSnapshots)
+    .set({
       heartRateBpm: nextHeartRate,
       dailySteps: nextSteps,
-      sleepHours: parseFloat(nextSleep) || 7.5,
+      sleepHours: nextSleep,
       hydrationMl: nextHydration,
-      eveningMedTaken: nextMed,
-      focusProgress: nextFocus,
-    });
+      wellnessScore,
+      updatedAt: new Date(),
+    })
+    .where(eq(healthSnapshots.userId, userId))
+    .returning();
 
-    const [updated] = await db
-      .update(healthSnapshots)
-      .set({
-        heartRateBpm: nextHeartRate,
-        dailySteps: nextSteps,
-        sleepHours: nextSleep,
-        hydrationMl: nextHydration,
-        eveningMedTaken: nextMed,
-        focusProgress: nextFocus,
-        streakDays: nextStreak,
-        weeklySteps: JSON.stringify(weeklyArr),
-        wellnessScore,
-        updatedAt: new Date(),
-      })
-      .where(eq(healthSnapshots.userId, userId))
-      .returning();
-
-    if (activityEntry) {
-      await db.insert(healthActivities).values({
-        userId,
-        ...activityEntry,
-      });
-    }
-
-    return updated;
-  } catch (error) {
-    console.error('Database update failed in updateHealthSnapshot:', error);
-    throw new Error('Failed to update health metrics.', { cause: error });
-  }
-}
-
-export async function updateUserPreferences(
-  userId: number,
-  patch: Partial<{
-    selectedAssistant: string;
-    planTier: string;
-    fullName: string;
-    avatarUrl: string;
-  }>,
-) {
-  try {
-    const [updated] = await db
-      .update(users)
-      .set(patch)
-      .where(eq(users.id, userId))
-      .returning();
-    return updated;
-  } catch (error) {
-    console.error('Database update failed in updateUserPreferences:', error);
-    throw new Error('Failed to update preferences.', { cause: error });
-  }
+  return updated;
 }
 
 export async function saveSymptomCheck(params: {
   userId: number;
-  assistantId: string;
   symptomsText: string;
   severity: string;
   aiGuidance: string;
 }) {
-  try {
-    const [row] = await db.insert(symptomChecks).values(params).returning();
-    await db.insert(healthActivities).values({
-      userId: params.userId,
-      category: 'symptom',
-      title: 'Voice symptom check',
-      subtitle: params.symptomsText.slice(0, 68),
-      metricLabel: params.severity,
-    });
-    return row;
-  } catch (error) {
-    console.error('Database insert failed in saveSymptomCheck:', error);
-    throw new Error('Failed to save symptom check.', { cause: error });
-  }
+  const [row] = await db.insert(symptomChecks).values(params).returning();
+  return row;
 }
 
 export async function saveMedicalReport(params: {
@@ -337,58 +292,106 @@ export async function saveMedicalReport(params: {
   rawNotes: string;
   aiSummary: string;
 }) {
-  try {
-    const [row] = await db.insert(medicalReports).values(params).returning();
-    await db.insert(healthActivities).values({
-      userId: params.userId,
-      category: 'report',
-      title: params.title,
-      subtitle: 'Medical report scanned & summarized',
-      metricLabel: 'Reviewed',
-    });
-    return row;
-  } catch (error) {
-    console.error('Database insert failed in saveMedicalReport:', error);
-    throw new Error('Failed to save medical report.', { cause: error });
-  }
+  const [row] = await db.insert(medicalReports).values(params).returning();
+  return row;
 }
 
 export async function saveConsultTurn(params: {
   userId: number;
-  assistantId: string;
   userText: string;
   assistantText: string;
 }) {
-  try {
-    const inserted = await db
-      .insert(consultMessages)
-      .values([
-        {
-          userId: params.userId,
-          assistantId: params.assistantId,
-          role: 'user',
-          content: params.userText,
-        },
-        {
-          userId: params.userId,
-          assistantId: params.assistantId,
-          role: 'assistant',
-          content: params.assistantText,
-        },
-      ])
-      .returning();
+  const inserted = await db
+    .insert(consultMessages)
+    .values([
+      { userId: params.userId, role: 'user', content: params.userText },
+      { userId: params.userId, role: 'assistant', content: params.assistantText },
+    ])
+    .returning();
+  return inserted;
+}
 
-    await db.insert(healthActivities).values({
-      userId: params.userId,
-      category: 'consult',
-      title: 'Health consult',
-      subtitle: params.userText.slice(0, 68),
-      metricLabel: 'AI Reply',
-    });
+/* ------------------------------------------------------ doctors & bookings */
 
-    return inserted;
-  } catch (error) {
-    console.error('Database insert failed in saveConsultTurn:', error);
-    throw new Error('Failed to save consult message.', { cause: error });
-  }
+const DOCTOR_SEED = [
+  {
+    fullName: 'Dr. Aline Mukamana',
+    specialty: 'General Medicine',
+    facility: 'CHUK — Kigali University Teaching Hospital',
+    district: 'Nyarugenge',
+    languages: 'Kinyarwanda, English, French',
+    availability: 'Mon–Fri · 08:00–16:00',
+    consultationFeeRwf: 5000,
+  },
+  {
+    fullName: 'Dr. Eric Nshuti',
+    specialty: 'Cardiology',
+    facility: 'King Faisal Hospital',
+    district: 'Gasabo',
+    languages: 'Kinyarwanda, English',
+    availability: 'Mon, Wed, Fri · 09:00–15:00',
+    consultationFeeRwf: 15000,
+  },
+  {
+    fullName: 'Dr. Claudine Uwase',
+    specialty: 'Paediatrics',
+    facility: 'Rwamagana Provincial Hospital',
+    district: 'Rwamagana',
+    languages: 'Kinyarwanda, English',
+    availability: 'Mon–Sat · 08:00–17:00',
+    consultationFeeRwf: 3000,
+  },
+  {
+    fullName: 'Dr. Patrick Habimana',
+    specialty: 'Internal Medicine',
+    facility: 'CHUB — Butare University Teaching Hospital',
+    district: 'Huye',
+    languages: 'Kinyarwanda, English, French',
+    availability: 'Tue–Thu · 09:00–16:00',
+    consultationFeeRwf: 8000,
+  },
+  {
+    fullName: 'Dr. Josiane Ingabire',
+    specialty: 'Obstetrics & Gynaecology',
+    facility: 'Muhima District Hospital',
+    district: 'Nyarugenge',
+    languages: 'Kinyarwanda, English',
+    availability: 'Mon–Fri · 08:00–15:00',
+    consultationFeeRwf: 7000,
+  },
+  {
+    fullName: 'Dr. Samuel Bizimana',
+    specialty: 'Orthopaedics',
+    facility: 'Kanombe Military Hospital',
+    district: 'Kicukiro',
+    languages: 'Kinyarwanda, English',
+    availability: 'Mon–Thu · 09:00–14:00',
+    consultationFeeRwf: 12000,
+  },
+];
+
+export async function ensureDoctorDirectory() {
+  const existing = await db.select({ id: doctors.id }).from(doctors).limit(1);
+  if (existing.length > 0) return;
+  await db.insert(doctors).values(DOCTOR_SEED).onConflictDoNothing();
+}
+
+export async function listDoctors() {
+  await ensureDoctorDirectory();
+  return db.select().from(doctors).orderBy(doctors.fullName);
+}
+
+export async function getDoctorById(id: number) {
+  const rows = await db.select().from(doctors).where(eq(doctors.id, id)).limit(1);
+  return rows[0] ?? null;
+}
+
+export async function createAppointment(params: {
+  userId: number;
+  doctorId: number;
+  scheduledFor: Date;
+  reason: string;
+}) {
+  const [row] = await db.insert(appointments).values(params).returning();
+  return row;
 }

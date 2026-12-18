@@ -58,8 +58,7 @@ function parseSdkError(err: unknown): { status: number; message: string } {
   if (status === 400 || status === 403) {
     return {
       status,
-      message:
-        'Unable to authenticate with the Gemini API. Please check your GEMINI_API_KEY in Settings > Secrets.',
+      message: 'The AI service rejected the request. Please contact your administrator.',
     };
   }
   return { status, message: rawMessage };
@@ -159,18 +158,18 @@ export interface ReportAnalysis {
 
 export async function runSymptomTriage(params: {
   symptomsText: string;
-  assistantName: string;
   vitalsContext: string;
 }): Promise<SymptomGuidance> {
   if (!process.env['GEMINI_API_KEY']) {
     throw new GeminiServiceError(
       500,
-      'GEMINI_API_KEY is not configured. Please add it in Settings > Secrets.',
+      'The AI health assistant is not configured on this server.',
     );
   }
 
   const interaction = await createInteractionWithRetry({
-    system_instruction: `You are ${params.assistantName}, a warm, evidence-based AI health assistant. Analyze the user's described symptoms calmly and clearly. Never diagnose definitively; provide educational triage, practical self-care steps, and clear red-flag warning signs when urgent care is needed. Keep every field concise and easy to scan.`,
+    system_instruction:
+      'You are Aira, a warm, evidence-based AI health assistant used in Rwanda. Your job is to help a patient understand how serious their symptoms are and decide whether they should visit a hospital or book a doctor appointment. Never give a definitive diagnosis. Provide calm educational triage, practical self-care steps, and clear red-flag warning signs when urgent care is needed. Keep every field concise and easy to scan.',
     input: `User vitals context: ${params.vitalsContext}\n\nDescribed symptoms: ${params.symptomsText}`,
     store: false,
     response_format: {
@@ -235,7 +234,7 @@ export async function analyzeMedicalReport(params: {
   if (!process.env['GEMINI_API_KEY']) {
     throw new GeminiServiceError(
       500,
-      'GEMINI_API_KEY is not configured. Please add it in Settings > Secrets.',
+      'The AI health assistant is not configured on this server.',
     );
   }
 
@@ -300,8 +299,6 @@ export async function analyzeMedicalReport(params: {
 }
 
 export async function runHealthConsult(params: {
-  assistantName: string;
-  specialty: string;
   vitalsContext: string;
   history: Array<{ role: string; content: string }>;
   userMessage: string;
@@ -309,13 +306,13 @@ export async function runHealthConsult(params: {
   if (!process.env['GEMINI_API_KEY']) {
     throw new GeminiServiceError(
       500,
-      'GEMINI_API_KEY is not configured. Please add it in Settings > Secrets.',
+      'The AI health assistant is not configured on this server.',
     );
   }
 
   const transcript = params.history
     .slice(-8)
-    .map((m) => `${m.role === 'user' ? 'Patient' : params.assistantName}: ${m.content}`)
+    .map((m) => `${m.role === 'user' ? 'Patient' : 'Aira'}: ${m.content}`)
     .join('\n');
 
   const prompt = [
@@ -327,7 +324,8 @@ export async function runHealthConsult(params: {
     .join('\n\n');
 
   const interaction = await createInteractionWithRetry({
-    system_instruction: `You are ${params.assistantName} (${params.specialty}). Give warm, concise, practical wellness and clinical-education answers in 2-4 sentences or short clear bullets. Always encourage consulting a licensed clinician for urgent or persistent medical concerns.`,
+    system_instruction:
+      'You are Aira, a warm AI health assistant used in Rwanda. Give concise, practical wellness and clinical-education answers in 2-4 sentences or short clear bullets. Always encourage consulting a licensed clinician for urgent or persistent concerns, and suggest booking an appointment when symptoms need in-person review.',
     input: prompt,
     store: false,
   });

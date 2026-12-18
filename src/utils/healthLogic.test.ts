@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import {
   computeBmi,
   computeWellnessScore,
+  isValidRwandanPhone,
   normalizeIdCard,
   normalizePhone,
-  parseWeeklySteps,
+  recommendSpecialty,
   validateCredentials,
 } from './healthLogic';
 
@@ -14,6 +15,8 @@ test('normalizes Rwandan ID card and phone numbers consistently', () => {
   assert.equal(normalizePhone(' +250 (788) 123-456 '), '+250788123456');
   assert.equal(normalizePhone('0788 123 456'), '+250788123456');
   assert.equal(normalizePhone('250791234567'), '+250791234567');
+  assert.equal(isValidRwandanPhone('0788 123 456'), true);
+  assert.equal(isValidRwandanPhone('+15550192834'), false);
 });
 
 test('validates Rwandan National ID, Rwandan phone number, and 6-digit passcode', () => {
@@ -59,30 +62,30 @@ test('computes wellness score within 10..100 bounds and increases when habits im
     dailySteps: 8400,
     sleepHours: 7.5,
     hydrationMl: 1650,
-    eveningMedTaken: false,
-    focusProgress: 65,
   });
-  assert.ok(baseline >= 80 && baseline <= 92);
+  assert.ok(baseline >= 85 && baseline <= 95, `unexpected baseline ${baseline}`);
 
   const improved = computeWellnessScore({
     heartRateBpm: 70,
     dailySteps: 10000,
     sleepHours: 8,
     hydrationMl: 2000,
-    eveningMedTaken: true,
-    focusProgress: 100,
   });
   assert.ok(improved > baseline);
   assert.equal(improved, 100);
 });
 
-test('computes BMI and parses 7-day weekly steps safely', () => {
+test('computes BMI buckets correctly', () => {
   const res = computeBmi(64, 170);
   assert.equal(res.bmi, 22.1);
   assert.equal(res.category, 'Healthy Weight');
+  assert.equal(computeBmi(45, 170).category, 'Underweight');
+  assert.equal(computeBmi(100, 170).category, 'Obesity');
+});
 
-  assert.deepEqual(parseWeeklySteps('invalid'), [5400, 6800, 7200, 8100, 9200, 7900, 8400]);
-  assert.deepEqual(parseWeeklySteps('[1000,2000,3000,4000,5000,6000,7000]'), [
-    1000, 2000, 3000, 4000, 5000, 6000, 7000,
-  ]);
+test('recommends a specialty from free-text symptoms', () => {
+  assert.equal(recommendSpecialty('crushing chest pain and palpitations'), 'Cardiology');
+  assert.equal(recommendSpecialty('my baby has a fever'), 'Paediatrics');
+  assert.equal(recommendSpecialty('I fell and my knee is swollen'), 'Orthopaedics');
+  assert.equal(recommendSpecialty('general tiredness and mild headache'), 'General Medicine');
 });

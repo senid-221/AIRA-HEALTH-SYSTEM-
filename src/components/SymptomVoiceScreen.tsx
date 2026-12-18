@@ -1,28 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import {
-  AlertCircle,
-  ArrowLeft,
-  CheckCircle2,
-  MessageSquare,
-  MoreVertical,
-  Send,
-  X,
-} from 'lucide-react';
+import { AlertCircle, ArrowLeft, CheckCircle2, MessageSquare, Send, Stethoscope, X } from '@/src/components/ui/icons';
 import { LiquidOrb } from '@/src/components/LiquidOrb';
 import { StaggeredSentenceReveal } from '@/src/components/ui/aceternity';
 import { Button } from '@/src/components/ui/button';
 import { Input } from '@/src/components/ui/card';
+import { BRAND } from '@/src/data/brand';
 import type { SymptomGuidance } from '@/src/lib/gemini';
-import type { SymptomCheckRecord } from '@/src/types/health';
 
 const GUIDANCE_SENTENCES = [
-  'Please describe your symptoms using your voice.',
-  'Mention when they started and how strong they feel.',
-  'Our assistant uses the information you share to guide next steps.',
-  'Include details like fever, cough, or fatigue if present.',
+  'Describe your symptoms in your own words.',
+  'Say when they started and how strong they feel.',
+  'AIRA uses what you share to guide your next steps.',
+  'Mention details like fever, cough, or fatigue if present.',
   'Speak naturally — you can pause and continue anytime.',
-  'We will suggest safe care options after understanding your symptoms.',
+  'You will get clear advice on whether to see a doctor.',
 ];
 
 interface SpeechRecognitionInstance {
@@ -38,25 +30,23 @@ interface SpeechRecognitionInstance {
 
 interface SymptomVoiceScreenProps {
   authToken: string;
-  assistantName: string;
-  recentChecks: SymptomCheckRecord[];
   onBack: () => void;
   onCheckSaved: () => Promise<void>;
+  onFindDoctor: (specialty?: string) => void;
 }
 
 export function SymptomVoiceScreen({
   authToken,
-  assistantName,
-  recentChecks,
   onBack,
   onCheckSaved,
+  onFindDoctor,
 }: SymptomVoiceScreenProps) {
   const [listening, setListening] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [chatInputOpen, setChatInputOpen] = useState(false);
-  const [menuOpen, setMenuOpen] = useState(false);
   const [transcript, setTranscript] = useState('');
   const [guidance, setGuidance] = useState<SymptomGuidance | null>(null);
+  const [recommendedSpecialty, setRecommendedSpecialty] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
@@ -95,9 +85,10 @@ export function SymptomVoiceScreen({
         return;
       }
       setGuidance(data.guidance);
+      setRecommendedSpecialty(data.recommendedSpecialty ?? null);
       await onCheckSaved();
     } catch {
-      setError('Network error while connecting to your health assistant.');
+      setError('Network error while connecting to AIRA.');
     } finally {
       setAnalyzing(false);
     }
@@ -158,9 +149,21 @@ export function SymptomVoiceScreen({
     }
   };
 
+  const startNewCheck = () => {
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // Ignore
+    }
+    setListening(false);
+    setGuidance(null);
+    setRecommendedSpecialty(null);
+    setTranscript('');
+    setError(null);
+  };
+
   return (
     <div className="min-h-screen aira-canvas flex flex-col justify-between px-5 py-6 lg:px-12">
-      {/* Top Bar matching Screen 3 */}
       <header className="w-full max-w-[920px] mx-auto flex items-center justify-between relative">
         <button
           type="button"
@@ -171,81 +174,27 @@ export function SymptomVoiceScreen({
           <ArrowLeft className="w-5 h-5" />
         </button>
 
-        <h1 className="text-[15px] sm:text-base font-semibold text-[#14131B]">
-          Symptom Voice Assistant
-        </h1>
+        <h1 className="text-[15px] sm:text-base font-semibold text-[#14131B]">Symptom check</h1>
 
         <button
           type="button"
-          onClick={() => setMenuOpen((o) => !o)}
-          aria-label="Symptom assistant options"
-          aria-expanded={menuOpen}
-          className="h-11 w-11 rounded-full aira-glass flex items-center justify-center text-[#14131B] hover:bg-white transition-colors cursor-pointer"
+          onClick={startNewCheck}
+          aria-label="Start a new symptom check"
+          className="h-11 px-4 rounded-full aira-glass text-xs font-medium text-[#14131B] hover:bg-white transition-colors cursor-pointer"
         >
-          <MoreVertical className="w-5 h-5" />
+          New check
         </button>
-
-        {menuOpen && (
-          <div className="absolute right-0 top-14 z-30 w-72 aira-glass rounded-2xl p-4 shadow-xl space-y-2.5">
-            <div className="flex items-center justify-between">
-              <p className="text-xs font-semibold text-[#14131B]">Recent Symptom Checks</p>
-              <button
-                type="button"
-                onClick={() => {
-                  setGuidance(null);
-                  setTranscript('');
-                  setError(null);
-                  setMenuOpen(false);
-                }}
-                className="text-xs font-medium text-[#7C6CF6] hover:underline cursor-pointer"
-              >
-                New check
-              </button>
-            </div>
-            {recentChecks.length === 0 ? (
-              <p className="text-xs text-[#6B677B]">No saved checks yet.</p>
-            ) : (
-              <ul className="space-y-2 max-h-48 overflow-y-auto">
-                {recentChecks.map((item) => (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTranscript(item.symptomsText);
-                        try {
-                          setGuidance(JSON.parse(item.aiGuidance) as SymptomGuidance);
-                        } catch {
-                          setGuidance(null);
-                        }
-                        setMenuOpen(false);
-                      }}
-                      className="w-full text-left rounded-xl bg-white/70 hover:bg-white p-2.5 transition-colors cursor-pointer"
-                    >
-                      <p className="text-xs font-medium text-[#14131B] truncate">
-                        {item.symptomsText}
-                      </p>
-                      <p className="text-[11px] text-[#78748A] mt-0.5 capitalize">
-                        Severity: {item.severity}
-                      </p>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
       </header>
 
-      {/* Center Stage: Iridescent Orb + Progressive Sentences / Guidance */}
       <main className="w-full max-w-[640px] mx-auto flex-1 flex flex-col items-center justify-center py-6 gap-7">
         <div className="flex flex-col items-center">
           <LiquidOrb size={208} listening={listening} analyzing={analyzing} />
           <p className="text-xs font-medium text-[#6C687D] mt-2">
             {analyzing
-              ? `${assistantName} is reviewing your symptoms...`
+              ? `${BRAND.shortName} is reviewing your symptoms…`
               : listening
                 ? 'Listening — tap the center orb again when finished'
-                : `${assistantName} is ready`}
+                : `${BRAND.shortName} is ready`}
           </p>
         </div>
 
@@ -255,7 +204,7 @@ export function SymptomVoiceScreen({
 
             {transcript && (
               <div className="aira-glass rounded-2xl p-4 text-sm text-[#14131B]">
-                <p className="text-[11px] font-medium text-[#7C6CF6] mb-1">Captured Symptoms</p>
+                <p className="text-[11px] font-medium text-[#7C6CF6] mb-1">Captured symptoms</p>
                 <p>{transcript}</p>
               </div>
             )}
@@ -269,18 +218,16 @@ export function SymptomVoiceScreen({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <p className="text-xs font-medium text-[#7C6CF6]">
-                  Triage Guidance · {guidance.severity.toUpperCase()}
+                  Triage guidance · {guidance.severity.toUpperCase()}
                 </p>
-                <h2 className="text-base font-semibold text-[#14131B] mt-1">
-                  {guidance.summary}
-                </h2>
+                <h2 className="text-base font-semibold text-[#14131B] mt-1">{guidance.summary}</h2>
               </div>
               <CheckCircle2 className="w-5 h-5 text-[#7C6CF6] shrink-0" />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#EAE5F5]">
               <div className="rounded-2xl bg-white/75 p-3.5">
-                <p className="text-xs font-semibold text-[#14131B] mb-2">Safe Self-Care Steps</p>
+                <p className="text-xs font-semibold text-[#14131B] mb-2">Safe self-care steps</p>
                 <ul className="space-y-1.5 text-xs text-[#545063]">
                   {guidance.selfCareSteps.map((step) => (
                     <li key={step}>· {step}</li>
@@ -288,7 +235,7 @@ export function SymptomVoiceScreen({
                 </ul>
               </div>
               <div className="rounded-2xl bg-white/75 p-3.5">
-                <p className="text-xs font-semibold text-[#14131B] mb-2">Possible Factors</p>
+                <p className="text-xs font-semibold text-[#14131B] mb-2">Possible factors</p>
                 <ul className="space-y-1.5 text-xs text-[#545063]">
                   {guidance.possibleFactors.map((factor) => (
                     <li key={factor}>· {factor}</li>
@@ -299,7 +246,7 @@ export function SymptomVoiceScreen({
 
             <div className="rounded-2xl bg-[#FFF6F6] border border-[#FCE2E2] p-3.5">
               <p className="text-xs font-semibold text-[#991B1B] mb-1">
-                Seek Urgent Care Immediately If You Notice
+                Seek urgent care immediately if you notice
               </p>
               <ul className="space-y-1 text-xs text-[#7F1D1D]">
                 {guidance.urgentWarningSigns.map((sign) => (
@@ -308,9 +255,19 @@ export function SymptomVoiceScreen({
               </ul>
             </div>
 
-            <p className="text-xs text-[#5E5A6E]">
-              Follow-up: {guidance.followUpQuestion}
-            </p>
+            <p className="text-xs text-[#5E5A6E]">Follow-up: {guidance.followUpQuestion}</p>
+
+            <Button
+              type="button"
+              variant="lavender"
+              className="w-full rounded-2xl"
+              onClick={() => onFindDoctor(recommendedSpecialty ?? undefined)}
+            >
+              <Stethoscope className="w-4 h-4" />
+              <span>
+                {recommendedSpecialty ? `Find a ${recommendedSpecialty} doctor` : 'Find a doctor'}
+              </span>
+            </Button>
           </motion.div>
         )}
 
@@ -324,7 +281,6 @@ export function SymptomVoiceScreen({
           </div>
         )}
 
-        {/* Expandable Text Input Bar */}
         <AnimatePresence>
           {chatInputOpen && (
             <motion.form
@@ -345,7 +301,7 @@ export function SymptomVoiceScreen({
                 type="text"
                 value={transcript}
                 onChange={(e) => setTranscript(e.target.value)}
-                placeholder="e.g. Mild headache and fatigue since yesterday evening..."
+                placeholder="e.g. Mild headache and fatigue since yesterday evening…"
                 className="border-0 bg-transparent focus-visible:ring-0 h-11"
               />
               <Button
@@ -363,7 +319,6 @@ export function SymptomVoiceScreen({
         </AnimatePresence>
       </main>
 
-      {/* Bottom 3-Button Control Dock matching Screen 3 */}
       <footer className="w-full max-w-[420px] mx-auto flex items-center justify-between pt-2">
         <button
           type="button"
@@ -386,7 +341,7 @@ export function SymptomVoiceScreen({
         <button
           type="button"
           onClick={onBack}
-          aria-label="Close symptom voice assistant"
+          aria-label="Close symptom check"
           className="h-12 w-12 rounded-full aira-glass flex items-center justify-center text-[#14131B] hover:bg-white transition-colors cursor-pointer"
         >
           <X className="w-5 h-5" />

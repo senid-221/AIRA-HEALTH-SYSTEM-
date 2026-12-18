@@ -7,11 +7,47 @@ export const users = pgTable('users', {
   idCardNumber: text('id_card_number').unique(),
   phoneNumber: text('phone_number').unique(),
   passcodeHash: text('passcode_hash'),
+  googleId: text('google_id').unique(),
   email: text('email').notNull().default(''),
-  fullName: text('full_name').notNull().default('Jenny Wilson'),
-  selectedAssistant: text('selected_assistant').notNull().default('aira'),
-  planTier: text('plan_tier').notNull().default('free'),
+  fullName: text('full_name').notNull().default('AIRA User'),
   avatarUrl: text('avatar_url').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const phoneVerifications = pgTable('phone_verifications', {
+  id: serial('id').primaryKey(),
+  phoneNumber: text('phone_number').notNull().unique(),
+  codeHash: text('code_hash').notNull(),
+  attempts: integer('attempts').notNull().default(0),
+  expiresAt: timestamp('expires_at').notNull(),
+  consumedAt: timestamp('consumed_at'),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const doctors = pgTable('doctors', {
+  id: serial('id').primaryKey(),
+  fullName: text('full_name').notNull(),
+  specialty: text('specialty').notNull(),
+  facility: text('facility').notNull(),
+  district: text('district').notNull(),
+  languages: text('languages').notNull().default('Kinyarwanda, English'),
+  availability: text('availability').notNull(),
+  consultationFeeRwf: integer('consultation_fee_rwf').notNull().default(0),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const appointments = pgTable('appointments', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull(),
+  doctorId: integer('doctor_id')
+    .references(() => doctors.id)
+    .notNull(),
+  scheduledFor: timestamp('scheduled_for').notNull(),
+  reason: text('reason').notNull().default(''),
+  status: text('status').notNull().default('confirmed'),
   createdAt: timestamp('created_at').defaultNow(),
 });
 
@@ -25,16 +61,6 @@ export const healthSnapshots = pgTable('health_snapshots', {
   heartRateBpm: integer('heart_rate_bpm').notNull().default(72),
   dailySteps: integer('daily_steps').notNull().default(8400),
   sleepHours: text('sleep_hours').notNull().default('7.5'),
-  focusTitle: text('focus_title').notNull().default('Take a 20-min mindful walk'),
-  focusProgress: integer('focus_progress').notNull().default(65),
-  streakDays: integer('streak_days').notNull().default(12),
-  eveningMedTaken: boolean('evening_med_taken').notNull().default(false),
-  eveningMedName: text('evening_med_name')
-    .notNull()
-    .default('Vitamin D3 · 1000 IU · 8:00 PM'),
-  weeklySteps: text('weekly_steps')
-    .notNull()
-    .default('[5400,6800,7200,8100,9200,7900,8400]'),
   hydrationMl: integer('hydration_ml').notNull().default(1650),
   updatedAt: timestamp('updated_at').defaultNow(),
 });
@@ -44,7 +70,6 @@ export const symptomChecks = pgTable('symptom_checks', {
   userId: integer('user_id')
     .references(() => users.id)
     .notNull(),
-  assistantId: text('assistant_id').notNull().default('aira'),
   symptomsText: text('symptoms_text').notNull(),
   severity: text('severity').notNull().default('mild'),
   aiGuidance: text('ai_guidance').notNull(),
@@ -67,21 +92,8 @@ export const consultMessages = pgTable('consult_messages', {
   userId: integer('user_id')
     .references(() => users.id)
     .notNull(),
-  assistantId: text('assistant_id').notNull().default('aira'),
   role: text('role').notNull(),
   content: text('content').notNull(),
-  createdAt: timestamp('created_at').defaultNow(),
-});
-
-export const healthActivities = pgTable('health_activities', {
-  id: serial('id').primaryKey(),
-  userId: integer('user_id')
-    .references(() => users.id)
-    .notNull(),
-  category: text('category').notNull(),
-  title: text('title').notNull(),
-  subtitle: text('subtitle').notNull(),
-  metricLabel: text('metric_label').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow(),
 });
 
@@ -93,5 +105,14 @@ export const usersRelations = relations(users, ({ one, many }) => ({
   symptomChecks: many(symptomChecks),
   medicalReports: many(medicalReports),
   consultMessages: many(consultMessages),
-  activities: many(healthActivities),
+  appointments: many(appointments),
+}));
+
+export const doctorRelations = relations(doctors, ({ many }) => ({
+  appointments: many(appointments),
+}));
+
+export const appointmentRelations = relations(appointments, ({ one }) => ({
+  user: one(users, { fields: [appointments.userId], references: [users.id] }),
+  doctor: one(doctors, { fields: [appointments.doctorId], references: [doctors.id] }),
 }));

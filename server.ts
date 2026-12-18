@@ -4,18 +4,49 @@ import { createServer as createViteServer } from 'vite';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
-import { createSessionToken, hashPasscode, verifyPasscode } from './src/lib/session.ts';
-import { validateCredentials } from './src/utils/healthLogic.ts';
 import {
+  createOAuthState,
+  createPhoneVerificationToken,
+  createSessionToken,
+  hashSecret,
+  verifyOAuthState,
+  verifyPasscode,
+  verifyPhoneVerificationToken,
+  hashPasscode,
+  verifySecret,
+} from './src/lib/session.ts';
+import {
+  buildOtpMessage,
+  generateOtpCode,
+  normalizeOtpCode,
+  OTP_CONFIG,
+} from './src/lib/otp.ts';
+import { isSmsConfigured, sendSms, SmsDeliveryError } from './src/lib/sms.ts';
+import {
+  buildGoogleAuthUrl,
+  exchangeGoogleCode,
+  GoogleAuthError,
+  getGoogleRedirectUri,
+  isGoogleConfigured,
+} from './src/lib/google-oauth.ts';
+import {
+  consumePhoneVerification,
+  createAppointment,
   createCredentialUser,
+  getActivePhoneVerification,
   getDashboardData,
+  getDoctorById,
   getUserByIdCard,
   getUserByPhone,
+  listDoctors,
+  recordVerificationAttempt,
   saveConsultTurn,
   saveMedicalReport,
   saveSymptomCheck,
   updateHealthSnapshot,
-  updateUserPreferences,
+  updateUserProfile,
+  upsertGoogleUser,
+  upsertPhoneVerification,
 } from './src/db/queries.ts';
 import {
   analyzeMedicalReport,
@@ -23,30 +54,161 @@ import {
   runHealthConsult,
   runSymptomTriage,
 } from './src/lib/gemini.ts';
+import {
+  isValidRwandanPhone,
+  normalizePhone,
+  recommendSpecialty,
+  validateCredentials,
+} from './src/utils/healthLogic.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const ASSISTANT_PROFILES: Record<string, { name: string; specialty: string }> = {
-  aira: { name: 'Aira Health', specialty: 'AI-Powered Health Support' },
-  maya: { name: 'Dr. Maya Lin', specialty: 'Preventive & Daily Wellness' },
-  marcus: { name: 'Dr. Marcus Vance', specialty: 'Cardio & Sleep Guidance' },
-  elena: { name: 'Dr. Elena Rossi', specialty: 'Nutrition & Metabolic Care' },
-};
-
 const app = express();
 app.use(express.json({ limit: '10mb' }));
 
-// Health check
+function publicUser(user: {
+  id: number;
+  uid: string;
+  fullName: string;
+  idCardNumber: string | null;
+  phoneNumber: string | null;
+  email: string;
+  avatarUrl: string;
+}) {
+  return {
+    id: user.id,
+    uid: user.uid,
+    fullName: user.fullName,
+    idCardNumber: user.idCardNumber,
+    phoneNumber: user.phoneNumber,
+    email: user.email,
+    avatarUrl: user.avatarUrl,
+  };
+}
+
+function appBaseUrl(): string {
+  return process.env['APP_URL']?.trim().replace(/\/+$/, '') || 'http://localhost:3000';
+}
+
+/* ------------------------------------------------------------------ basics */
+
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
 });
 
-// Register with ID Card Number, Phone Number, and 6-digit Passcode
+// Lets the client know which sign-in options are actually available.
+app.get('/api/config', (_req, res) => {
+  res.json({
+    googleSignInEnabled: isGoogleConfigured(),
+    smsConfigured: isSmsConfigured(),
+  });
+});
+
+/* ------------------------------------------------------- phone OTP + SMS */
+
+// Request a one-time passcode for a phone number (used before registration).
+app.post('/api/auth/otp/request', async (req, res) => {
+  try {
+    const phone = normalizePhone(String(req.body?.phoneNumber ?? ''));
+    if (!isValidRwandanPhone(phone)) {
+      res.status(400).json({ error: 'Enter a valid Rwandan phone number.' });
+      return;
+    }
+
+    const existing = await getUserByPhone(phone);
+    if (existing) {
+      res
+        .status(409)
+        .json({ error: 'This phone number is already registered. Please sign in instead.' });
+      return;
+    }
+
+    const active = await getActivePhoneVerification(phone);
+    if (active && active.updatedAt && Date.now() - active.updatedAt.getTime() < OTP_CONFIG.resendCooldownMs) {
+      const wait = Math.ceil(
+        (OTP_CONFIG.resendCooldownMs - (Date.now() - active.updatedAt.getTime())) / 1000,
+      );
+      res.status(429).json({ error: `Please wait ${wait}s before requesting a new code.` });
+      return;
+    }
+
+    const code = generateOtpCode();
+    await upsertPhoneVerification({
+      phoneNumber: phone,
+      codeHash: hashSecret(code),
+      expiresAt: new Date(Date.now() + OTP_CONFIG.ttlMs),
+    });
+
+    const delivery = await sendSms(phone, buildOtpMessage(code));
+
+    res.json({
+      sent: true,
+      devMode: delivery.dev,
+      // Only surfaced when no real gateway is configured, so local testing works.
+      ...(delivery.dev ? { devCode: code } : {}),
+    });
+  } catch (error) {
+    if (error instanceof SmsDeliveryError) {
+      res.status(502).json({ error: error.message });
+      return;
+    }
+    console.error('OTP request failed:', error);
+    res.status(500).json({ error: 'Could not send a verification code. Please try again.' });
+  }
+});
+
+// Verify the one-time passcode and return a short-lived phone proof token.
+app.post('/api/auth/otp/verify', async (req, res) => {
+  try {
+    const phone = normalizePhone(String(req.body?.phoneNumber ?? ''));
+    const code = normalizeOtpCode(String(req.body?.code ?? ''));
+
+    if (!isValidRwandanPhone(phone)) {
+      res.status(400).json({ error: 'Enter a valid Rwandan phone number.' });
+      return;
+    }
+    if (code.length !== OTP_CONFIG.length) {
+      res.status(400).json({ error: `Enter the ${OTP_CONFIG.length}-digit code from the SMS.` });
+      return;
+    }
+
+    const record = await getActivePhoneVerification(phone);
+    if (!record) {
+      res.status(400).json({ error: 'No active code found. Please request a new one.' });
+      return;
+    }
+    if (record.expiresAt.getTime() < Date.now()) {
+      res.status(410).json({ error: 'This code has expired. Please request a new one.' });
+      return;
+    }
+    if (record.attempts >= OTP_CONFIG.maxAttempts) {
+      res.status(429).json({ error: 'Too many incorrect attempts. Please request a new code.' });
+      return;
+    }
+
+    if (!verifySecret(code, record.codeHash)) {
+      await recordVerificationAttempt(record.id, record.attempts + 1);
+      const remaining = OTP_CONFIG.maxAttempts - (record.attempts + 1);
+      res.status(400).json({
+        error: remaining > 0 ? `Incorrect code. ${remaining} attempt(s) left.` : 'Incorrect code. Please request a new one.',
+      });
+      return;
+    }
+
+    await consumePhoneVerification(record.id);
+    res.json({ verified: true, verificationToken: createPhoneVerificationToken(phone) });
+  } catch (error) {
+    console.error('OTP verification failed:', error);
+    res.status(500).json({ error: 'Could not verify the code. Please try again.' });
+  }
+});
+
+/* ------------------------------------------------------------- credential */
+
 app.post('/api/auth/register', async (req, res) => {
   try {
-    const { idCardNumber, phoneNumber, passcode, fullName, selectedAssistant, avatarUrl } =
-      req.body ?? {};
+    const { idCardNumber, phoneNumber, passcode, fullName, verificationToken } = req.body ?? {};
     const validation = validateCredentials({
       idCardNumber: String(idCardNumber ?? ''),
       phoneNumber: String(phoneNumber ?? ''),
@@ -60,110 +222,106 @@ app.post('/api/auth/register', async (req, res) => {
       return;
     }
 
-    const existingId = await getUserByIdCard(validation.normalizedIdCard);
-    if (existingId) {
-      res.status(409).json({ error: 'An account with this ID card number already exists.' });
+    const provenPhone = verifyPhoneVerificationToken(String(verificationToken ?? ''));
+    if (!provenPhone || provenPhone !== validation.normalizedPhone) {
+      res.status(403).json({ error: 'Please verify your phone number with the SMS code first.' });
       return;
     }
 
-    const existingPhone = await getUserByPhone(validation.normalizedPhone);
-    if (existingPhone) {
+    if (await getUserByIdCard(validation.normalizedIdCard)) {
+      res.status(409).json({ error: 'An account with this ID card number already exists.' });
+      return;
+    }
+    if (await getUserByPhone(validation.normalizedPhone)) {
       res.status(409).json({ error: 'An account with this phone number already exists.' });
       return;
     }
 
-    const passcodeHash = hashPasscode(String(passcode).trim());
-    const assistantKey =
-      typeof selectedAssistant === 'string' && ASSISTANT_PROFILES[selectedAssistant]
-        ? selectedAssistant
-        : 'aira';
-
-    const safeAvatarUrl =
-      typeof avatarUrl === 'string' &&
-      avatarUrl.length < 2_500_000 &&
-      (avatarUrl.startsWith('data:image/') || avatarUrl.startsWith('https://'))
-        ? avatarUrl
-        : '';
-
     const user = await createCredentialUser({
       idCardNumber: validation.normalizedIdCard,
       phoneNumber: validation.normalizedPhone,
-      passcodeHash,
+      passcodeHash: hashPasscode(String(passcode).trim()),
       fullName: String(fullName).trim(),
-      selectedAssistant: assistantKey,
-      avatarUrl: safeAvatarUrl,
     });
 
     const token = createSessionToken({ uid: user.uid, userId: user.id });
-    res.status(201).json({
-      token,
-      user: {
-        id: user.id,
-        uid: user.uid,
-        fullName: user.fullName,
-        idCardNumber: user.idCardNumber,
-        phoneNumber: user.phoneNumber,
-        selectedAssistant: user.selectedAssistant,
-        planTier: user.planTier,
-        avatarUrl: user.avatarUrl,
-      },
-    });
+    res.status(201).json({ token, user: publicUser(user) });
   } catch (error) {
     console.error('Registration failed:', error);
-    const message = error instanceof Error ? error.message : 'Registration failed.';
-    res.status(500).json({ error: message });
+    res.status(500).json({ error: 'Registration failed. Please try again.' });
   }
 });
 
-// Login with ID Card Number, Phone Number, and 6-digit Passcode
 app.post('/api/auth/login', async (req, res) => {
   try {
-    const { idCardNumber, phoneNumber, passcode } = req.body ?? {};
-    const validation = validateCredentials({
-      idCardNumber: String(idCardNumber ?? ''),
-      phoneNumber: String(phoneNumber ?? ''),
-      passcode: String(passcode ?? ''),
-      isRegister: false,
-    });
+    const phone = normalizePhone(String(req.body?.phoneNumber ?? ''));
+    const passcode = String(req.body?.passcode ?? '').trim();
 
-    if (!validation.valid || !validation.normalizedIdCard || !validation.normalizedPhone) {
-      res.status(400).json({ error: validation.error ?? 'Invalid login details.' });
+    if (!isValidRwandanPhone(phone) || !/^\d{6}$/.test(passcode)) {
+      res.status(400).json({ error: 'Enter your Rwandan phone number and 6-digit passcode.' });
       return;
     }
 
-    const user = await getUserByIdCard(validation.normalizedIdCard);
-    if (
-      !user ||
-      user.phoneNumber !== validation.normalizedPhone ||
-      !user.passcodeHash ||
-      !verifyPasscode(String(passcode).trim(), user.passcodeHash)
-    ) {
-      res.status(401).json({ error: 'ID card number, phone number, or passcode is incorrect.' });
+    const user = await getUserByPhone(phone);
+    if (!user || !user.passcodeHash || !verifyPasscode(passcode, user.passcodeHash)) {
+      res.status(401).json({ error: 'Phone number or passcode is incorrect.' });
       return;
     }
 
     const token = createSessionToken({ uid: user.uid, userId: user.id });
-    res.json({
-      token,
-      user: {
-        id: user.id,
-        uid: user.uid,
-        fullName: user.fullName,
-        idCardNumber: user.idCardNumber,
-        phoneNumber: user.phoneNumber,
-        selectedAssistant: user.selectedAssistant,
-        planTier: user.planTier,
-        avatarUrl: user.avatarUrl,
-      },
-    });
+    res.json({ token, user: publicUser(user) });
   } catch (error) {
     console.error('Login failed:', error);
-    const message = error instanceof Error ? error.message : 'Sign in failed.';
-    res.status(500).json({ error: message });
+    res.status(500).json({ error: 'Sign in failed. Please try again.' });
   }
 });
 
-// Authenticated dashboard state
+/* ---------------------------------------------------------- Google OAuth */
+
+app.get('/api/auth/google/start', (_req, res) => {
+  if (!isGoogleConfigured()) {
+    res.status(503).send('Google sign-in is not configured on this server.');
+    return;
+  }
+  res.redirect(buildGoogleAuthUrl(createOAuthState()));
+});
+
+app.get('/api/auth/google/callback', async (req, res) => {
+  const redirectToApp = (params: Record<string, string>) => {
+    const url = new URL(appBaseUrl());
+    for (const [key, value] of Object.entries(params)) {
+      url.searchParams.set(key, value);
+    }
+    res.redirect(url.toString());
+  };
+
+  try {
+    const code = String(req.query['code'] ?? '');
+    const state = String(req.query['state'] ?? '');
+
+    if (req.query['error']) {
+      redirectToApp({ authError: 'Google sign-in was cancelled.' });
+      return;
+    }
+    if (!code || !verifyOAuthState(state)) {
+      redirectToApp({ authError: 'Invalid Google sign-in response. Please try again.' });
+      return;
+    }
+
+    const profile = await exchangeGoogleCode(code);
+    const user = await upsertGoogleUser(profile);
+    const token = createSessionToken({ uid: user.uid, userId: user.id });
+    redirectToApp({ authToken: token });
+  } catch (error) {
+    const message =
+      error instanceof GoogleAuthError ? error.message : 'Google sign-in failed. Please try again.';
+    console.error('Google OAuth callback failed:', error);
+    redirectToApp({ authError: message });
+  }
+});
+
+/* -------------------------------------------------------------- account */
+
 app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
   try {
     const authUser = req.authUser!;
@@ -171,15 +329,12 @@ app.get('/api/dashboard', requireAuth, async (req: AuthRequest, res) => {
     res.json({ user: authUser, ...data });
   } catch (error) {
     console.error('Dashboard load failed:', error);
-    const message = error instanceof Error ? error.message : 'Failed to load dashboard.';
-    res.status(500).json({ error: message });
+    res.status(500).json({ error: 'Failed to load your health space.' });
   }
 });
 
-// Update vitals, focus progress, hydration, or medication toggle
 app.patch('/api/dashboard/vitals', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const authUser = req.authUser!;
     const body = req.body ?? {};
     const patch: Record<string, unknown> = {};
 
@@ -195,47 +350,22 @@ app.patch('/api/dashboard/vitals', requireAuth, async (req: AuthRequest, res) =>
     if (typeof body.hydrationMl === 'number' && body.hydrationMl >= 0 && body.hydrationMl <= 8000) {
       patch.hydrationMl = Math.round(body.hydrationMl);
     }
-    if (typeof body.focusProgress === 'number' && body.focusProgress >= 0 && body.focusProgress <= 100) {
-      patch.focusProgress = Math.round(body.focusProgress);
-    }
-    if (typeof body.streakDays === 'number' && body.streakDays >= 0 && body.streakDays <= 3650) {
-      patch.streakDays = Math.round(body.streakDays);
-    }
-    if (typeof body.eveningMedTaken === 'boolean') {
-      patch.eveningMedTaken = body.eveningMedTaken;
-    }
 
-    const activityEntry =
-      body.activityTitle && typeof body.activityTitle === 'string'
-        ? {
-            category: String(body.activityCategory ?? 'check-in'),
-            title: String(body.activityTitle).slice(0, 60),
-            subtitle: String(body.activitySubtitle ?? 'Updated health record').slice(0, 100),
-            metricLabel: String(body.activityMetric ?? '').slice(0, 24),
-          }
-        : undefined;
-
-    const updated = await updateHealthSnapshot(authUser.id, patch, activityEntry);
+    const updated = await updateHealthSnapshot(req.authUser!.id, patch);
     res.json({ snapshot: updated });
   } catch (error) {
     console.error('Vitals update failed:', error);
-    const message = error instanceof Error ? error.message : 'Failed to update vitals.';
-    res.status(500).json({ error: message });
+    res.status(500).json({ error: 'Failed to update your vitals.' });
   }
 });
 
-// Update user assistant selection, plan tier, or profile photo
-app.patch('/api/user/preferences', requireAuth, async (req: AuthRequest, res) => {
+app.patch('/api/user/profile', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const authUser = req.authUser!;
-    const { selectedAssistant, planTier, avatarUrl } = req.body ?? {};
-    const patch: Partial<{ selectedAssistant: string; planTier: string; avatarUrl: string }> = {};
+    const patch: Partial<{ fullName: string; avatarUrl: string }> = {};
+    const { fullName, avatarUrl } = req.body ?? {};
 
-    if (typeof selectedAssistant === 'string' && ASSISTANT_PROFILES[selectedAssistant]) {
-      patch.selectedAssistant = selectedAssistant;
-    }
-    if (planTier === 'free' || planTier === 'pro') {
-      patch.planTier = planTier;
+    if (typeof fullName === 'string' && fullName.trim().length >= 2 && fullName.trim().length <= 60) {
+      patch.fullName = fullName.trim();
     }
     if (
       typeof avatarUrl === 'string' &&
@@ -245,16 +375,16 @@ app.patch('/api/user/preferences', requireAuth, async (req: AuthRequest, res) =>
       patch.avatarUrl = avatarUrl;
     }
 
-    const updated = await updateUserPreferences(authUser.id, patch);
-    res.json({ user: updated });
+    const updated = await updateUserProfile(req.authUser!.id, patch);
+    res.json({ user: publicUser(updated) });
   } catch (error) {
-    console.error('Preferences update failed:', error);
-    const message = error instanceof Error ? error.message : 'Failed to update preferences.';
-    res.status(500).json({ error: message });
+    console.error('Profile update failed:', error);
+    res.status(500).json({ error: 'Failed to update your profile.' });
   }
 });
 
-// AI Symptom Voice Assistant triage
+/* -------------------------------------------------------------- AI tools */
+
 app.post('/api/ai/symptom-check', requireAuth, async (req: AuthRequest, res) => {
   try {
     const authUser = req.authUser!;
@@ -267,39 +397,30 @@ app.post('/api/ai/symptom-check', requireAuth, async (req: AuthRequest, res) => 
     const dashboard = await getDashboardData(authUser.id);
     const snap = dashboard.snapshot;
     const vitalsContext = `Heart rate ${snap.heartRateBpm} bpm, Steps ${snap.dailySteps}, Sleep ${snap.sleepHours} hrs, Wellness score ${snap.wellnessScore}`;
-    const assistant = ASSISTANT_PROFILES[authUser.selectedAssistant] ?? ASSISTANT_PROFILES.aira;
 
-    const guidance = await runSymptomTriage({
-      symptomsText,
-      assistantName: assistant.name,
-      vitalsContext,
-    });
+    const guidance = await runSymptomTriage({ symptomsText, vitalsContext });
+    const recommends = recommendSpecialty(symptomsText, guidance.severity);
 
     const saved = await saveSymptomCheck({
       userId: authUser.id,
-      assistantId: authUser.selectedAssistant,
       symptomsText,
       severity: guidance.severity,
       aiGuidance: JSON.stringify(guidance),
     });
 
-    res.json({ check: saved, guidance });
+    res.json({ check: saved, guidance, recommendedSpecialty: recommends });
   } catch (error) {
     if (error instanceof GeminiServiceError) {
-      console.warn(`Symptom check AI error (${error.statusCode}): ${error.message}`);
       res.status(error.statusCode).json({ error: error.message });
       return;
     }
-    const message = error instanceof Error ? error.message : 'Unable to process symptom check.';
-    console.error(`Symptom check failed: ${message}`);
-    res.status(500).json({ error: message });
+    console.error('Symptom check failed:', error);
+    res.status(500).json({ error: 'Unable to process your symptom check.' });
   }
 });
 
-// AI Medical Report Scanner
 app.post('/api/ai/analyze-report', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const authUser = req.authUser!;
     const reportText = String(req.body?.reportText ?? '').trim();
     const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64 : undefined;
     const imageMimeType =
@@ -310,14 +431,9 @@ app.post('/api/ai/analyze-report', requireAuth, async (req: AuthRequest, res) =>
       return;
     }
 
-    const analysis = await analyzeMedicalReport({
-      reportText,
-      imageBase64,
-      imageMimeType,
-    });
-
+    const analysis = await analyzeMedicalReport({ reportText, imageBase64, imageMimeType });
     const saved = await saveMedicalReport({
-      userId: authUser.id,
+      userId: req.authUser!.id,
       title: analysis.title,
       rawNotes: reportText || 'Uploaded medical report image',
       aiSummary: JSON.stringify(analysis),
@@ -326,17 +442,14 @@ app.post('/api/ai/analyze-report', requireAuth, async (req: AuthRequest, res) =>
     res.json({ report: saved, analysis });
   } catch (error) {
     if (error instanceof GeminiServiceError) {
-      console.warn(`Medical report AI error (${error.statusCode}): ${error.message}`);
       res.status(error.statusCode).json({ error: error.message });
       return;
     }
-    const message = error instanceof Error ? error.message : 'Unable to analyze report.';
-    console.error(`Medical report analysis failed: ${message}`);
-    res.status(500).json({ error: message });
+    console.error('Medical report analysis failed:', error);
+    res.status(500).json({ error: 'Unable to analyze the report.' });
   }
 });
 
-// AI Health Consult multi-turn chat
 app.post('/api/ai/consult', requireAuth, async (req: AuthRequest, res) => {
   try {
     const authUser = req.authUser!;
@@ -349,11 +462,8 @@ app.post('/api/ai/consult', requireAuth, async (req: AuthRequest, res) => {
     const dashboard = await getDashboardData(authUser.id);
     const snap = dashboard.snapshot;
     const vitalsContext = `Heart rate ${snap.heartRateBpm} bpm, Steps ${snap.dailySteps}, Sleep ${snap.sleepHours} hrs, Hydration ${snap.hydrationMl} ml`;
-    const assistant = ASSISTANT_PROFILES[authUser.selectedAssistant] ?? ASSISTANT_PROFILES.aira;
 
     const reply = await runHealthConsult({
-      assistantName: assistant.name,
-      specialty: assistant.specialty,
       vitalsContext,
       history: dashboard.consultMessages.map((m) => ({ role: m.role, content: m.content })),
       userMessage: message,
@@ -361,7 +471,6 @@ app.post('/api/ai/consult', requireAuth, async (req: AuthRequest, res) => {
 
     const saved = await saveConsultTurn({
       userId: authUser.id,
-      assistantId: authUser.selectedAssistant,
       userText: message,
       assistantText: reply,
     });
@@ -369,15 +478,72 @@ app.post('/api/ai/consult', requireAuth, async (req: AuthRequest, res) => {
     res.json({ messages: saved, reply });
   } catch (error) {
     if (error instanceof GeminiServiceError) {
-      console.warn(`Consult AI error (${error.statusCode}): ${error.message}`);
       res.status(error.statusCode).json({ error: error.message });
       return;
     }
-    const message = error instanceof Error ? error.message : 'Unable to complete consultation.';
-    console.error(`Consult chat failed: ${message}`);
-    res.status(500).json({ error: message });
+    console.error('Consult chat failed:', error);
+    res.status(500).json({ error: 'Unable to complete the consultation.' });
   }
 });
+
+/* ------------------------------------------------------ doctors & booking */
+
+app.get('/api/doctors', requireAuth, async (_req, res) => {
+  try {
+    res.json({ doctors: await listDoctors() });
+  } catch (error) {
+    console.error('Doctor directory failed:', error);
+    res.status(500).json({ error: 'Unable to load available doctors.' });
+  }
+});
+
+app.post('/api/appointments', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const authUser = req.authUser!;
+    const doctorId = Number(req.body?.doctorId);
+    const scheduledForRaw = String(req.body?.scheduledFor ?? '');
+    const reason = String(req.body?.reason ?? '').slice(0, 300);
+
+    const scheduledFor = new Date(scheduledForRaw);
+    if (!Number.isInteger(doctorId) || Number.isNaN(scheduledFor.getTime())) {
+      res.status(400).json({ error: 'Select a doctor and a valid appointment date and time.' });
+      return;
+    }
+    if (scheduledFor.getTime() < Date.now() - 60_000) {
+      res.status(400).json({ error: 'Please choose a future appointment time.' });
+      return;
+    }
+
+    const doctor = await getDoctorById(doctorId);
+    if (!doctor) {
+      res.status(404).json({ error: 'That doctor is no longer available.' });
+      return;
+    }
+
+    const appointment = await createAppointment({
+      userId: authUser.id,
+      doctorId,
+      scheduledFor,
+      reason,
+    });
+
+    // Confirmation SMS (best-effort: never blocks the booking).
+    if (authUser.phoneNumber) {
+      const when = scheduledFor.toLocaleString('en-GB', { timeZone: 'Africa/Kigali' });
+      sendSms(
+        authUser.phoneNumber,
+        `AIRA Health: appointment confirmed with ${doctor.fullName} (${doctor.specialty}) on ${when} at ${doctor.facility}.`,
+      ).catch((error) => console.warn('Appointment SMS not sent:', error));
+    }
+
+    res.status(201).json({ appointment });
+  } catch (error) {
+    console.error('Appointment booking failed:', error);
+    res.status(500).json({ error: 'Could not book the appointment. Please try again.' });
+  }
+});
+
+/* ------------------------------------------------------------ static/app */
 
 async function startServer() {
   const port = Number(process.env['PORT'] ?? 3000);
@@ -396,7 +562,13 @@ async function startServer() {
   }
 
   app.listen(port, '0.0.0.0', () => {
-    console.log(`Aira Health server running on http://0.0.0.0:${port}`);
+    console.log(`AIRA Health server running on http://0.0.0.0:${port}`);
+    if (!isSmsConfigured()) {
+      console.log('SMS gateway not configured — one-time codes will be printed to this console.');
+    }
+    if (!isGoogleConfigured()) {
+      console.log(`Google sign-in not configured. Redirect URI to register: ${getGoogleRedirectUri()}`);
+    }
   });
 }
 

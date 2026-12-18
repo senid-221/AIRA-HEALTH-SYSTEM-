@@ -1,33 +1,87 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { OnboardingScreen } from '@/src/components/OnboardingScreen';
 import { AuthScreen } from '@/src/components/AuthScreen';
 import { DashboardScreen } from '@/src/components/DashboardScreen';
 import { SymptomVoiceScreen } from '@/src/components/SymptomVoiceScreen';
-import { getAssistantById } from '@/src/data/assistants';
-import { auth, logOut } from '@/src/lib/firebase';
-import type { AssistantProfile, DashboardPayload, UserAccount } from '@/src/types/health';
+import { BookingScreen } from '@/src/components/BookingScreen';
+import { AssistantPickerScreen } from '@/src/components/AssistantPickerScreen';
+import { DEFAULT_ASSISTANT_ID } from '@/src/data/assistants';
+import type { DashboardPayload } from '@/src/types/health';
 
-type AppView = 'onboarding' | 'auth' | 'dashboard' | 'voice';
+type AppView = 'onboarding' | 'auth' | 'dashboard' | 'symptom' | 'booking' | 'assistants';
+
+interface ServerConfig {
+  googleSignInEnabled: boolean;
+  smsConfigured: boolean;
+}
+
+const SESSION_STORAGE_KEY = 'aira.sessionToken';
+const ASSISTANT_STORAGE_KEY = 'aira.assistantId';
+
+function readStoredAssistant(): string {
+  if (typeof window === 'undefined') return DEFAULT_ASSISTANT_ID;
+  return window.localStorage.getItem(ASSISTANT_STORAGE_KEY) ?? DEFAULT_ASSISTANT_ID;
+}
+
+function bootstrap(): { token: string | null; error: string | null; autostart: boolean } {
+  if (typeof window === 'undefined') {
+    return { token: null, error: null, autostart: false };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const urlToken = params.get('authToken');
+  const urlError = params.get('authError');
+  const autostart = params.get('autostart') === '1';
+
+  if (urlToken || urlError) {
+    window.history.replaceState({}, '', window.location.pathname);
+  }
+
+  const stored = window.localStorage.getItem(SESSION_STORAGE_KEY);
+  const token = urlToken ?? stored;
+  if (urlToken) {
+    window.localStorage.setItem(SESSION_STORAGE_KEY, urlToken);
+  }
+
+  return { token, error: urlError, autostart };
+}
 
 export default function App() {
-  const [view, setView] = useState<AppView>(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      if (params.get('autostart') === '1') {
-        return 'auth';
-      }
-    }
-    return 'onboarding';
-  });
+  const bootRef = useRef<ReturnType<typeof bootstrap> | null>(null);
+  if (!bootRef.current) {
+    bootRef.current = bootstrap();
+  }
+  const boot = bootRef.current;
 
-  const [authMode, setAuthMode] = useState<'register' | 'login'>('register');
-  const [selectedAssistantId, setSelectedAssistantId] = useState<AssistantProfile['id']>('aira');
-  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [view, setView] = useState<AppView>(() =>
+    boot.token ? 'dashboard' : boot.autostart ? 'auth' : 'onboarding',
+  );
+  const [authError] = useState<string | null>(boot.error);
+  const [authToken, setAuthToken] = useState<string | null>(boot.token);
   const [dashboard, setDashboard] = useState<DashboardPayload | null>(null);
-  const [loadingDashboard, setLoadingDashboard] = useState(false);
+  const [loadingDashboard, setLoadingDashboard] = useState(Boolean(boot.token));
+  const [config, setConfig] = useState<ServerConfig>({
+    googleSignInEnabled: false,
+    smsConfigured: false,
+  });
+  const [bookingSpecialty, setBookingSpecialty] = useState<string | undefined>(undefined);
+  const [assistantId, setAssistantId] = useState<string>(() => readStoredAssistant());
 
-  const loadDashboard = useCallback(async (token: string) => {
+  const handleSelectAssistant = useCallback((id: string) => {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(ASSISTANT_STORAGE_KEY, id);
+    }
+    setAssistantId(id);
+  }, []);
+
+  const clearSession = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    }
+    setAuthToken(null);
+    setDashboard(null);
+  }, []);
+
+  const loadDashboard = useCallback(async (token: string): Promise<boolean> => {
     setLoadingDashboard(true);
     try {
       const res = await fetch('/api/dashboard', {
@@ -44,59 +98,71 @@ export default function App() {
     }
   }, []);
 
-  // Restore Firebase session if the user signed in with Google
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      if (fbUser && !authToken) {
-        const token = await fbUser.getIdToken();
-        setAuthToken(token);
-        const ok = await loadDashboard(token);
-        if (ok) setView('dashboard');
+    let active = true;
+
+    fetch('/api/config')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((cfg) => {
+        if (active && cfg) setConfig(cfg as ServerConfig);
+      })
+      .catch(() => {
+        /* Keep defaults; the app still works with phone sign-in. */
+      });
+
+    if (boot.token) {
+      loadDashboard(boot.token).then((ok) => {
+        if (active && !ok) {
+          clearSession();
+          setView('auth');
+        }
+      });
+    }
+
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleAuthenticated = useCallback(
+    async (token: string): Promise<boolean> => {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(SESSION_STORAGE_KEY, token);
       }
-    });
-    return () => unsubscribe();
+      setAuthToken(token);
+      const ok = await loadDashboard(token);
+      if (ok) {
+        setView('dashboard');
+        return true;
+      }
+      clearSession();
+      return false;
+    },
+    [clearSession, loadDashboard],
+  );
+
+  const handleRefreshDashboard = useCallback(async () => {
+    if (authToken) {
+      await loadDashboard(authToken);
+    }
   }, [authToken, loadDashboard]);
 
-  const handleAuthenticated = async (token: string, _user: UserAccount): Promise<boolean> => {
-    setAuthToken(token);
-    const ok = await loadDashboard(token);
-    if (ok) {
-      setView('dashboard');
-      return true;
-    }
-    setAuthToken(null);
-    return false;
-  };
-
-  const handleRefreshDashboard = async () => {
-    if (!authToken) return;
-    await loadDashboard(authToken);
-  };
-
-  const handleSignOut = async () => {
-    setAuthToken(null);
-    setDashboard(null);
-    try {
-      await logOut();
-    } catch {
-      // Ignore if signed in via credential token
-    }
+  const handleSignOut = useCallback(() => {
+    clearSession();
     setView('onboarding');
-  };
+  }, [clearSession]);
+
+  const handleOpenBooking = useCallback((specialty?: string) => {
+    setBookingSpecialty(specialty);
+    setView('booking');
+  }, []);
 
   if (view === 'onboarding') {
     return (
       <OnboardingScreen
-        selectedAssistantId={selectedAssistantId}
-        onSelectAssistant={(id) => setSelectedAssistantId(id)}
-        onGetStarted={() => {
-          setAuthMode('register');
-          setView('auth');
-        }}
-        onOpenSignIn={() => {
-          setAuthMode('login');
-          setView('auth');
-        }}
+        onGetStarted={() => setView('auth')}
+        onOpenSignIn={() => setView('auth')}
       />
     );
   }
@@ -104,8 +170,20 @@ export default function App() {
   if (view === 'auth') {
     return (
       <AuthScreen
-        selectedAssistantId={selectedAssistantId}
-        initialMode={authMode}
+        googleSignInEnabled={config.googleSignInEnabled}
+        smsConfigured={config.smsConfigured}
+        initialError={authError}
+        onBack={() => setView('onboarding')}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
+  if (!authToken) {
+    return (
+      <AuthScreen
+        googleSignInEnabled={config.googleSignInEnabled}
+        smsConfigured={config.smsConfigured}
         onBack={() => setView('onboarding')}
         onAuthenticated={handleAuthenticated}
       />
@@ -115,45 +193,72 @@ export default function App() {
   if (loadingDashboard && !dashboard) {
     return (
       <div className="min-h-screen aira-canvas flex items-center justify-center p-6">
-        <div className="aira-glass rounded-3xl px-8 py-6 text-center space-y-2">
-          <p className="text-sm font-semibold text-[#14131B]">Preparing your health space</p>
-          <p className="text-xs text-[#6B677C]">Syncing vitals & assistant profile...</p>
+        <div className="aira-glass rounded-3xl px-8 py-6 text-center">
+          <p className="text-sm font-semibold text-[#14131B]">Loading your health space…</p>
         </div>
       </div>
     );
   }
 
-  if (view === 'voice' && authToken && dashboard) {
-    const assistant = getAssistantById(dashboard.user.selectedAssistant);
+  if (!dashboard) {
+    return (
+      <div className="min-h-screen aira-canvas flex items-center justify-center p-6">
+        <div className="aira-glass rounded-3xl px-8 py-6 text-center space-y-3">
+          <p className="text-sm font-semibold text-[#14131B]">We could not load your health space.</p>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="text-xs font-medium text-[#7C6CF6] hover:underline cursor-pointer"
+          >
+            Sign in again
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (view === 'symptom') {
     return (
       <SymptomVoiceScreen
         authToken={authToken}
-        assistantName={assistant.name}
-        recentChecks={dashboard.symptomChecks}
         onBack={() => setView('dashboard')}
         onCheckSaved={handleRefreshDashboard}
+        onFindDoctor={(specialty) => handleOpenBooking(specialty)}
       />
     );
   }
 
-  if (authToken && dashboard) {
+  if (view === 'booking') {
     return (
-      <DashboardScreen
-        data={dashboard}
+      <BookingScreen
         authToken={authToken}
-        onRefresh={handleRefreshDashboard}
-        onOpenVoice={() => setView('voice')}
-        onSignOut={handleSignOut}
+        initialSpecialty={bookingSpecialty}
+        onBack={() => setView('dashboard')}
+        onBooked={handleRefreshDashboard}
+      />
+    );
+  }
+
+  if (view === 'assistants') {
+    return (
+      <AssistantPickerScreen
+        selectedAssistantId={assistantId}
+        onSelect={handleSelectAssistant}
+        onBack={() => setView('dashboard')}
       />
     );
   }
 
   return (
-    <AuthScreen
-      selectedAssistantId={selectedAssistantId}
-      initialMode={authMode}
-      onBack={() => setView('onboarding')}
-      onAuthenticated={handleAuthenticated}
+    <DashboardScreen
+      data={dashboard}
+      authToken={authToken}
+      assistantId={assistantId}
+      onRefresh={handleRefreshDashboard}
+      onOpenSymptomCheck={() => setView('symptom')}
+      onOpenBooking={() => handleOpenBooking()}
+      onOpenAssistantPicker={() => setView('assistants')}
+      onSignOut={handleSignOut}
     />
   );
 }

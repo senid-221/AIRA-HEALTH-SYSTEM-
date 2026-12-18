@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Droplets, FileText, Heart, Send, Sparkles, Upload } from 'lucide-react';
+import { FileText, Heart, Send, Upload } from '@/src/components/ui/icons';
 import { GlassDialog } from '@/src/components/ui/dialog';
 import { Button } from '@/src/components/ui/button';
 import { Input } from '@/src/components/ui/card';
@@ -11,27 +11,17 @@ import type {
   MedicalReportRecord,
 } from '@/src/types/health';
 
-export type ActiveModalType =
-  | null
-  | 'reports'
-  | 'consult'
-  | 'tools'
-  | 'upgrade'
-  | 'notifications'
-  | 'all_access';
+export type ActiveModalType = null | 'reports' | 'consult' | 'tools';
 
 interface QuickAccessModalsProps {
   activeModal: ActiveModalType;
   onClose: () => void;
   authToken: string;
   assistantName: string;
-  planTier: string;
   snapshot: HealthSnapshot;
   reports: MedicalReportRecord[];
   consultMessages: ConsultMessageRecord[];
   onRefresh: () => Promise<void>;
-  onOpenVoice: () => void;
-  onSwitchModal: (modal: ActiveModalType) => void;
 }
 
 export function QuickAccessModals({
@@ -39,13 +29,10 @@ export function QuickAccessModals({
   onClose,
   authToken,
   assistantName,
-  planTier,
   snapshot,
   reports,
   consultMessages,
   onRefresh,
-  onOpenVoice,
-  onSwitchModal,
 }: QuickAccessModalsProps) {
   // Report scanner state
   const [reportText, setReportText] = useState('');
@@ -59,7 +46,7 @@ export function QuickAccessModals({
   const [consultLoading, setConsultLoading] = useState(false);
   const [consultError, setConsultError] = useState<string | null>(null);
 
-  // Vitals & Tools state
+  // Vitals state
   const [heartRate, setHeartRate] = useState(String(snapshot.heartRateBpm));
   const [steps, setSteps] = useState(String(snapshot.dailySteps));
   const [sleep, setSleep] = useState(snapshot.sleepHours);
@@ -73,9 +60,6 @@ export function QuickAccessModals({
   const [bmiResult, setBmiResult] = useState<{ bmi: number; category: string } | null>(() =>
     computeBmi(64, 170),
   );
-
-  // Plan upgrade state
-  const [upgrading, setUpgrading] = useState(false);
 
   useEffect(() => {
     setHeartRate(String(snapshot.heartRateBpm));
@@ -174,10 +158,6 @@ export function QuickAccessModals({
           dailySteps: Number(steps),
           sleepHours: sleep,
           hydrationMl: Number(hydration),
-          activityCategory: 'check-in',
-          activityTitle: 'Vitals updated',
-          activitySubtitle: `${heartRate} bpm · ${Number(steps).toLocaleString()} steps · ${sleep} hrs`,
-          activityMetric: `${hydration} ml`,
         }),
       });
       if (res.ok) {
@@ -189,33 +169,13 @@ export function QuickAccessModals({
     }
   };
 
-  const handleUpgradePlan = async () => {
-    setUpgrading(true);
-    try {
-      const res = await fetch('/api/user/preferences', {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ planTier: planTier === 'pro' ? 'free' : 'pro' }),
-      });
-      if (res.ok) {
-        await onRefresh();
-        onClose();
-      }
-    } finally {
-      setUpgrading(false);
-    }
-  };
-
   return (
     <>
       {/* Scan Medical Report Modal */}
       <GlassDialog
         open={activeModal === 'reports'}
         onClose={onClose}
-        title="Scan Medical Report"
+        title="Scan medical report"
         subtitle="Upload a lab snapshot or paste values for plain-language guidance"
       >
         <form onSubmit={handleAnalyzeReport} className="space-y-4">
@@ -229,14 +189,14 @@ export function QuickAccessModals({
 
           <div>
             <label htmlFor="report-notes" className="block text-xs font-medium text-[#4D495C] mb-1.5">
-              Lab Values or Clinical Notes
+              Lab values or clinical notes
             </label>
             <textarea
               id="report-notes"
               rows={3}
               value={reportText}
               onChange={(e) => setReportText(e.target.value)}
-              placeholder="e.g. Vitamin D: 34 ng/mL, HbA1c: 5.3%, Resting BP: 116/76 mmHg..."
+              placeholder="e.g. Vitamin D: 34 ng/mL, HbA1c: 5.3%, Resting BP: 116/76 mmHg…"
               className="w-full rounded-2xl border border-[#E5DFF3] bg-white/85 p-3.5 text-sm text-[#14131B] placeholder:text-[#9692A6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#8775FA]"
             />
           </div>
@@ -247,7 +207,7 @@ export function QuickAccessModals({
 
           <Button type="submit" variant="lavender" disabled={reportLoading} className="w-full">
             <FileText className="w-4 h-4" />
-            <span>{reportLoading ? 'Analyzing Report...' : 'Analyze with Aira'}</span>
+            <span>{reportLoading ? 'Analyzing report…' : 'Analyze with AIRA'}</span>
           </Button>
         </form>
 
@@ -266,7 +226,7 @@ export function QuickAccessModals({
 
         {reports.length > 0 && (
           <div className="mt-5 pt-4 border-t border-[#EAE5F5] space-y-2">
-            <p className="text-xs font-semibold text-[#14131B]">Previous Reports</p>
+            <p className="text-xs font-semibold text-[#14131B]">Previous reports</p>
             {reports.map((rep) => (
               <div key={rep.id} className="rounded-xl bg-white/70 p-3">
                 <p className="text-xs font-medium text-[#14131B]">{rep.title}</p>
@@ -277,17 +237,18 @@ export function QuickAccessModals({
         )}
       </GlassDialog>
 
-      {/* Recent Health Consult Chat Modal */}
+      {/* Health Consult Chat Modal */}
       <GlassDialog
         open={activeModal === 'consult'}
         onClose={onClose}
-        title="Health Consult"
-        subtitle={`Private wellness Q&A with ${assistantName}`}
+        title={`Ask ${assistantName}`}
+        subtitle="Private health Q&A"
       >
         <div className="space-y-3 max-h-72 overflow-y-auto pr-1 mb-4">
           {consultMessages.length === 0 ? (
             <div className="rounded-2xl bg-white/75 p-4 text-xs text-[#5E5A6E]">
-              Ask {assistantName} about sleep recovery, hydration pacing, lab results, or daily nutrition.
+              Ask {assistantName} about your symptoms, sleep recovery, hydration pacing, lab results,
+              or daily nutrition.
             </div>
           ) : (
             consultMessages.map((msg) => (
@@ -318,29 +279,29 @@ export function QuickAccessModals({
           <Input
             id="consult-message-input"
             type="text"
-            placeholder="Ask about sleep, hydration, or energy..."
+            placeholder="Ask about your symptoms or health…"
             value={consultInput}
             onChange={(e) => setConsultInput(e.target.value)}
           />
           <Button type="submit" variant="lavender" disabled={consultLoading} className="px-4">
             <Send className="w-4 h-4" />
-            <span>{consultLoading ? '...' : 'Send'}</span>
+            <span>{consultLoading ? '…' : 'Send'}</span>
           </Button>
         </form>
       </GlassDialog>
 
-      {/* Health Tools & Vitals Editor Modal */}
+      {/* Health Tools & Vitals Modal */}
       <GlassDialog
         open={activeModal === 'tools'}
         onClose={onClose}
-        title="Health Tools & Vitals"
+        title="Vitals & tools"
         subtitle="Log today's measurements and calculate body metrics"
       >
         <form onSubmit={handleSaveVitals} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label htmlFor="vital-hr" className="block text-xs font-medium text-[#4D495C] mb-1">
-                Heart Rate (bpm)
+                Heart rate (bpm)
               </label>
               <Input
                 id="vital-hr"
@@ -353,7 +314,7 @@ export function QuickAccessModals({
             </div>
             <div>
               <label htmlFor="vital-steps" className="block text-xs font-medium text-[#4D495C] mb-1">
-                Daily Steps
+                Daily steps
               </label>
               <Input
                 id="vital-steps"
@@ -398,13 +359,13 @@ export function QuickAccessModals({
 
           <Button type="submit" disabled={vitalsSaving} className="w-full">
             <Heart className="w-4 h-4" />
-            <span>{vitalsSaving ? 'Saving...' : 'Save Daily Vitals'}</span>
+            <span>{vitalsSaving ? 'Saving…' : 'Save daily vitals'}</span>
           </Button>
         </form>
 
         <div className="mt-6 pt-5 border-t border-[#EAE5F5] space-y-3">
           <div className="flex items-center justify-between">
-            <p className="text-xs font-semibold text-[#14131B]">BMI Calculator</p>
+            <p className="text-xs font-semibold text-[#14131B]">BMI calculator</p>
             {bmiResult && (
               <span className="text-xs font-medium text-[#7C6CF6] tabular-nums">
                 {bmiResult.bmi} · {bmiResult.category}
@@ -445,133 +406,6 @@ export function QuickAccessModals({
               />
             </div>
           </div>
-        </div>
-      </GlassDialog>
-
-      {/* Upgrade Health Plan Modal */}
-      <GlassDialog
-        open={activeModal === 'upgrade'}
-        onClose={onClose}
-        title="Health Assistant Plan"
-        subtitle="7 integrated features for proactive wellness"
-      >
-        <div className="space-y-4">
-          <div className="rounded-2xl bg-gradient-to-br from-[#8977FA] to-[#C8A2FB] p-5 text-white">
-            <p className="text-xs font-medium opacity-90">
-              Current Plan: {planTier === 'pro' ? 'Aira Pro Active' : 'Essential Free'}
-            </p>
-            <p className="text-xl font-semibold mt-1">
-              {planTier === 'pro' ? 'All 7 Pro Features Unlocked' : 'Upgrade to Aira Pro'}
-            </p>
-          </div>
-          <ul className="space-y-2.5 text-sm text-[#3F3B4D]">
-            {[
-              '24/7 AI Voice Symptom Check & Triage',
-              'Lab & Medical Report Image Scanner',
-              'Personal Weekly Wellness Trend Reports',
-              'Unlimited Specialist Health Consults',
-            ].map((feat) => (
-              <li key={feat} className="flex items-center gap-2.5">
-                <span className="w-5 h-5 rounded-full bg-[#EFEAFE] flex items-center justify-center shrink-0">
-                  <Check className="w-3.5 h-3.5 text-[#7C6CF6]" />
-                </span>
-                <span>{feat}</span>
-              </li>
-            ))}
-          </ul>
-          <Button
-            type="button"
-            variant="lavender"
-            disabled={upgrading}
-            onClick={handleUpgradePlan}
-            className="w-full"
-          >
-            <Sparkles className="w-4 h-4" />
-            <span>
-              {upgrading
-                ? 'Updating Plan...'
-                : planTier === 'pro'
-                  ? 'Switch to Essential Plan'
-                  : 'Activate Health Assistant Pro'}
-            </span>
-          </Button>
-        </div>
-      </GlassDialog>
-
-      {/* Notifications Modal */}
-      <GlassDialog
-        open={activeModal === 'notifications'}
-        onClose={onClose}
-        title="Health Reminders"
-        subtitle="Personalized daily care alerts"
-      >
-        <div className="space-y-3">
-          <div className="rounded-2xl bg-white/80 border border-[#EAE5F5] p-3.5 flex items-start gap-3">
-            <Droplets className="w-4 h-4 text-[#7C6CF6] mt-0.5 shrink-0" />
-            <div>
-              <p className="text-xs font-semibold text-[#14131B]">Afternoon Hydration Check</p>
-              <p className="text-xs text-[#6B677C] mt-0.5">
-                {snapshot.hydrationMl} ml logged today · 350 ml remaining to hit your 2,000 ml goal.
-              </p>
-            </div>
-          </div>
-          <div className="rounded-2xl bg-white/80 border border-[#EAE5F5] p-3.5 flex items-start gap-3">
-            <Sparkles className="w-4 h-4 text-[#7C6CF6] mt-0.5 shrink-0" />
-            <div>
-              <p className="text-xs font-semibold text-[#14131B]">Evening Medication</p>
-              <p className="text-xs text-[#6B677C] mt-0.5">
-                {snapshot.eveningMedTaken
-                  ? 'Vitamin D3 marked as taken for tonight.'
-                  : `${snapshot.eveningMedName} is scheduled for tonight.`}
-              </p>
-            </div>
-          </div>
-        </div>
-      </GlassDialog>
-
-      {/* See All Quick Health Access Modal */}
-      <GlassDialog
-        open={activeModal === 'all_access'}
-        onClose={onClose}
-        title="All Health Services"
-        subtitle="Launch any AI health module"
-      >
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onOpenVoice();
-            }}
-            className="text-left rounded-2xl bg-white/85 hover:bg-white border border-[#EAE5F5] p-4 cursor-pointer"
-          >
-            <p className="text-sm font-semibold text-[#14131B]">Symptom Voice Assistant</p>
-            <p className="text-xs text-[#6B677C] mt-1">Describe symptoms with voice or chat</p>
-          </button>
-          <button
-            type="button"
-            onClick={() => onSwitchModal('reports')}
-            className="text-left rounded-2xl bg-white/85 hover:bg-white border border-[#EAE5F5] p-4 cursor-pointer"
-          >
-            <p className="text-sm font-semibold text-[#14131B]">Scan Medical Report</p>
-            <p className="text-xs text-[#6B677C] mt-1">Plain-language lab interpretations</p>
-          </button>
-          <button
-            type="button"
-            onClick={() => onSwitchModal('consult')}
-            className="text-left rounded-2xl bg-white/85 hover:bg-white border border-[#EAE5F5] p-4 cursor-pointer"
-          >
-            <p className="text-sm font-semibold text-[#14131B]">Health Consult</p>
-            <p className="text-xs text-[#6B677C] mt-1">Multi-turn Q&A with {assistantName}</p>
-          </button>
-          <button
-            type="button"
-            onClick={() => onSwitchModal('tools')}
-            className="text-left rounded-2xl bg-white/85 hover:bg-white border border-[#EAE5F5] p-4 cursor-pointer"
-          >
-            <p className="text-sm font-semibold text-[#14131B]">Vitals & BMI Tools</p>
-            <p className="text-xs text-[#6B677C] mt-1">Log heart rate, steps, sleep, hydration</p>
-          </button>
         </div>
       </GlassDialog>
     </>

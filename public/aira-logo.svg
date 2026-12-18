@@ -1,0 +1,26 @@
+<svg width="512" height="512" viewBox="0 0 512 512" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="AIRA Health">
+  <defs>
+    <linearGradient id="airaTile" x1="40" y1="40" x2="472" y2="472" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8B7BFA" />
+      <stop offset="0.52" stop-color="#A88CF8" />
+      <stop offset="1" stop-color="#E7A8EC" />
+    </linearGradient>
+  </defs>
+  <rect x="24" y="24" width="464" height="464" rx="140" fill="url(#airaTile)" />
+  <path
+    d="M150 388 L256 138 L362 388"
+    stroke="#FFFFFF"
+    stroke-width="34"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    fill="none"
+  />
+  <path
+    d="M202 300 H234 L252 262 L272 330 L292 296 H312"
+    stroke="#FFFFFF"
+    stroke-width="28"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    fill="none"
+  />
+</svg>
