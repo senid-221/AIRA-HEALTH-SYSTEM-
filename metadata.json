@@ -1,0 +1,6 @@
+{
+  "name": "Aira Health",
+  "description": "AI-powered personal health assistant with voice symptom guidance, vitals tracking, and medical report insights.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
